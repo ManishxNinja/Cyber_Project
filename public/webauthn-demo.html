@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Secure Auth WebAuthn Demo</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        background: #f5f7fb;
+        color: #1f2937;
+        margin: 0;
+        padding: 2rem;
+      }
+      h1,
+      h2 {
+        color: #0f172a;
+      }
+      section {
+        background: #fff;
+        border-radius: 12px;
+        padding: 1.5rem;
+        margin-bottom: 1.5rem;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+      }
+      label {
+        display: block;
+        margin-bottom: 0.25rem;
+        font-weight: 600;
+      }
+      input,
+      button,
+      textarea {
+        width: 100%;
+        padding: 0.65rem;
+        margin-bottom: 0.75rem;
+        border: 1px solid #cbd5f5;
+        border-radius: 8px;
+        font-size: 1rem;
+      }
+      button {
+        background: #2563eb;
+        color: #fff;
+        font-weight: 600;
+        cursor: pointer;
+        border: none;
+        transition: background 0.2s ease;
+      }
+      button:hover {
+        background: #1d4ed8;
+      }
+      pre {
+        background: #0f172a;
+        color: #f8fafc;
+        padding: 1rem;
+        border-radius: 8px;
+        overflow-x: auto;
+        max-height: 240px;
+      }
+      .grid {
+        display: grid;
+        gap: 1rem;
+      }
+      @media (min-width: 768px) {
+        .grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Secure Auth WebAuthn Demo</h1>
+    <p>
+      Use this page to walk through user registration, PKCE login, WebAuthn
+      passwordless flows, and session management against the local auth service.
+    </p>
+
+    <section>
+      <h2>Configuration</h2>
+      <label for="baseUrl">API Base URL</label>
+      <input
+        id="baseUrl"
+        type="text"
+        value="https://localhost:4000"
+        autocomplete="off"
+      />
+      <label for="clientId">Client ID</label>
+      <input
+        id="clientId"
+        type="text"
+        value="demo-client"
+        autocomplete="off"
+      />
+      <label for="redirectUri">Redirect URI (for PKCE demo)</label>
+      <input
+        id="redirectUri"
+        type="text"
+        value="https://localhost/callback"
+        autocomplete="off"
+      />
+      <label for="demoEmail">Demo Email</label>
+      <input
+        id="demoEmail"
+        type="email"
+        value="alice@example.com"
+        autocomplete="email"
+      />
+      <label for="demoPassword">Demo Password</label>
+      <input
+        id="demoPassword"
+        type="password"
+        value="P@ssw0rd!123"
+        autocomplete="new-password"
+      />
+    </section>
+
+    <section class="grid">
+      <div>
+        <h2>Step 1: Register User</h2>
+        <button id="registerBtn">Register</button>
+        <div id="registerResult"></div>
+      </div>
+      <div>
+        <h2>Step 2: PKCE Login</h2>
+        <button id="authorizeBtn">Authorize (Password + PKCE)</button>
+        <button id="tokenBtn">Exchange Code for Tokens</button>
+        <label for="mfaToken">Optional MFA Token</label>
+        <input id="mfaToken" type="text" placeholder="123456" />
+        <div id="authorizeResult"></div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div>
+        <h2>Step 3: Token Operations</h2>
+        <button id="introspectBtn">Introspect Access Token</button>
+        <button id="refreshBtn">Refresh Tokens</button>
+        <button id="logoutBtn">Logout / Revoke</button>
+        <div id="tokenResult"></div>
+      </div>
+      <div>
+        <h2>Step 4: MFA Setup</h2>
+        <button id="mfaSetupBtn">Generate TOTP Secret</button>
+        <div id="mfaResult"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>WebAuthn Passwordless Login</h2>
+      <div class="grid">
+        <div>
+          <h3>Register Credential</h3>
+          <button id="webauthnRegisterStartBtn">Start Registration</button>
+          <button id="webauthnRegisterFinishBtn">Finish Registration</button>
+        </div>
+        <div>
+          <h3>Authenticate with WebAuthn</h3>
+          <button id="webauthnAuthStartBtn">Start Authentication</button>
+          <button id="webauthnAuthFinishBtn">Finish Authentication</button>
+        </div>
+      </div>
+      <div id="webauthnResult"></div>
+    </section>
+
+    <section>
+      <h2>Debug Output</h2>
+      <pre id="debugLog">Ready.</pre>
+    </section>
+
+    <script>
+      const state = {
+        authorizationCode: null,
+        codeVerifier: null,
+        userIdForWebAuthn: null,
+        webauthnRequestOptions: null,
+        lastAssertion: null
+      };
+
+      const log = (...args) => {
+        console.log(...args);
+        const logElem = document.getElementById('debugLog');
+        const timestamp = new Date().toISOString();
+        logElem.textContent = `${timestamp} ${args
+          .map((arg) => {
+            if (typeof arg === 'object') {
+              try {
+                return JSON.stringify(arg, null, 2);
+              } catch {
+                return String(arg);
+              }
+            }
+            return String(arg);
+          })
+          .join(' ')}\n\n${logElem.textContent}`;
+      };
+
+      const base64UrlEncode = (buffer) =>
+        btoa(String.fromCharCode(...new Uint8Array(buffer)))
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '');
+
+      const getInputs = () => ({
+        baseUrl: document.getElementById('baseUrl').value,
+        clientId: document.getElementById('clientId').value,
+        redirectUri: document.getElementById('redirectUri').value,
+        email: document.getElementById('demoEmail').value,
+        password: document.getElementById('demoPassword').value,
+        mfaToken: document.getElementById('mfaToken').value
+      });
+
+      const fetchJson = async (path, options = {}) => {
+        const { baseUrl } = getInputs();
+        const response = await fetch(`${baseUrl}${path}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(options.headers || {})
+          },
+          body: options.body ? JSON.stringify(options.body) : undefined
+        });
+        const text = await response.text();
+        let data;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = { raw: text };
+        }
+        if (!response.ok) {
+          throw Object.assign(new Error('Request failed'), {
+            status: response.status,
+            data
+          });
+        }
+        return data;
+      };
+
+      const registerUser = async () => {
+        const { email, password } = getInputs();
+        const res = await fetchJson('/oauth/register', {
+          body: { email, password, roles: ['user'] }
+        });
+        document.getElementById(
+          'registerResult'
+        ).textContent = `User registered: ${res.user.email}`;
+        log('Registered user', res);
+      };
+
+      const startAuthorize = async () => {
+        const { email, password, clientId, redirectUri, mfaToken } = getInputs();
+
+        const codeVerifier = base64UrlEncode(
+          crypto.getRandomValues(new Uint8Array(32))
+        );
+        state.codeVerifier = codeVerifier;
+        const encoder = new TextEncoder();
+        const data = encoder.encode(codeVerifier);
+        const hash = await window.crypto.subtle.digest('SHA-256', data);
+        const codeChallenge = base64UrlEncode(hash);
+
+        const res = await fetchJson('/oauth/authorize', {
+          body: {
+            email,
+            password,
+            client_id: clientId,
+            redirect_uri: redirectUri,
+            code_challenge: codeChallenge,
+            code_challenge_method: 'S256',
+            scope: 'openid profile email',
+            state: 'demo-state',
+            nonce: 'demo-nonce',
+            mfa_token: mfaToken || undefined
+          }
+        });
+        state.authorizationCode = res.code;
+        document.getElementById(
+          'authorizeResult'
+        ).textContent = `Authorization code issued.`;
+        log('Authorize response', res);
+      };
+
+      const exchangeToken = async () => {
+        if (!state.authorizationCode) {
+          alert('Run authorize first.');
+          return;
+        }
+        const { clientId, redirectUri } = getInputs();
+        const res = await fetchJson('/oauth/token', {
+          body: {
+            grant_type: 'authorization_code',
+            code: state.authorizationCode,
+            code_verifier: state.codeVerifier,
+            redirect_uri: redirectUri,
+            client_id: clientId
+          }
+        });
+        document.getElementById(
+          'tokenResult'
+        ).textContent = `Access token issued (expires_in=${res.expires_in}s). Check cookies for HttpOnly tokens.`;
+        log('Token exchange', res);
+      };
+
+      const refreshToken = async () => {
+        const { clientId } = getInputs();
+        const res = await fetchJson('/oauth/token', {
+          body: { grant_type: 'refresh_token', client_id: clientId }
+        });
+        document.getElementById(
+          'tokenResult'
+        ).textContent = `Tokens refreshed. expires_in=${res.expires_in}s`;
+        log('Refresh token', res);
+      };
+
+      const introspectToken = async () => {
+        const cookies = document.cookie;
+        const accessToken = cookies
+          .split('; ')
+          .find((cookie) => cookie.startsWith('access_token='));
+        if (!accessToken) {
+          alert('No access_token cookie found.');
+          return;
+        }
+        const token = decodeURIComponent(accessToken.split('=')[1]);
+        const res = await fetchJson('/oauth/introspect', {
+          body: { token }
+        });
+        document.getElementById('tokenResult').textContent = JSON.stringify(
+          res,
+          null,
+          2
+        );
+        log('Introspection', res);
+      };
+
+      const logout = async () => {
+        await fetchJson('/oauth/logout', { body: {} });
+        document.getElementById('tokenResult').textContent =
+          'Session revoked and cookies cleared.';
+        log('Logout');
+      };
+
+      const setupMfa = async () => {
+        const res = await fetchJson('/oauth/mfa/setup', { body: {} });
+        document.getElementById('mfaResult').innerHTML = `
+          <p><strong>otpauth URL:</strong></p>
+          <textarea rows="4">${res.otpauthUrl}</textarea>
+          <p><strong>Recovery Codes:</strong></p>
+          <textarea rows="4">${res.recoveryCodes.join('\\n')}</textarea>
+        `;
+        log('MFA setup', res);
+      };
+
+      const webauthnRegisterStart = async () => {
+        const res = await fetchJson('/oauth/webauthn/register/start', {
+          body: {}
+        });
+        state.webauthnRequestOptions = res;
+        document.getElementById(
+          'webauthnResult'
+        ).textContent = 'WebAuthn registration options received.';
+        log('WebAuthn register options', res);
+
+        const publicKey = {
+          ...res,
+          challenge: Uint8Array.from(
+            atob(res.challenge.replace(/-/g, '+').replace(/_/g, '/')),
+            (c) => c.charCodeAt(0)
+          ),
+          user: {
+            ...res.user,
+            id: Uint8Array.from(
+              atob(res.user.id.replace(/-/g, '+').replace(/_/g, '/')),
+              (c) => c.charCodeAt(0)
+            )
+          }
+        };
+        state.lastCredential = await navigator.credentials.create({ publicKey });
+        log('Navigator credential created');
+      };
+
+      const webauthnRegisterFinish = async () => {
+        if (!state.lastCredential) {
+          alert('Run start registration first.');
+          return;
+        }
+        const credential = state.lastCredential;
+        const response = {
+          id: credential.id,
+          rawId: base64UrlEncode(credential.rawId),
+          type: credential.type,
+          response: {
+            attestationObject: base64UrlEncode(
+              credential.response.attestationObject
+            ),
+            clientDataJSON: base64UrlEncode(
+              credential.response.clientDataJSON
+            )
+          }
+        };
+        const res = await fetchJson('/oauth/webauthn/register/finish', {
+          body: response
+        });
+        document.getElementById('webauthnResult').textContent =
+          'WebAuthn credential registered.';
+        log('WebAuthn register finish', res);
+      };
+
+      const webauthnAuthStart = async () => {
+        const { email } = getInputs();
+        const res = await fetchJson('/oauth/webauthn/authenticate/start', {
+          body: { email }
+        });
+        state.userIdForWebAuthn = res.userId;
+        const options = res.options;
+        state.webauthnAuthOptions = options;
+
+        const publicKey = {
+          ...options,
+          challenge: Uint8Array.from(
+            atob(options.challenge.replace(/-/g, '+').replace(/_/g, '/')),
+            (c) => c.charCodeAt(0)
+          ),
+          allowCredentials: options.allowCredentials.map((cred) => ({
+            ...cred,
+            id: Uint8Array.from(
+              atob(cred.id.replace(/-/g, '+').replace(/_/g, '/')),
+              (c) => c.charCodeAt(0)
+            )
+          }))
+        };
+        const assertion = await navigator.credentials.get({ publicKey });
+        state.lastAssertion = assertion;
+        document.getElementById('webauthnResult').textContent =
+          'WebAuthn assertion generated.';
+        log('WebAuthn auth start', res);
+      };
+
+      const webauthnAuthFinish = async () => {
+        if (!state.lastAssertion) {
+          alert('Run start authentication first.');
+          return;
+        }
+        const assertion = state.lastAssertion;
+        const { clientId } = getInputs();
+        const payload = {
+          userId: state.userIdForWebAuthn,
+          client_id: clientId,
+          scope: 'openid profile email',
+          credential: {
+            id: assertion.id,
+            rawId: base64UrlEncode(assertion.rawId),
+            type: assertion.type,
+            response: {
+              authenticatorData: base64UrlEncode(
+                assertion.response.authenticatorData
+              ),
+              clientDataJSON: base64UrlEncode(
+                assertion.response.clientDataJSON
+              ),
+              signature: base64UrlEncode(assertion.response.signature),
+              userHandle: assertion.response.userHandle
+                ? base64UrlEncode(assertion.response.userHandle)
+                : undefined
+            }
+          }
+        };
+        const res = await fetchJson('/oauth/webauthn/authenticate/finish', {
+          body: payload
+        });
+        document.getElementById('webauthnResult').textContent =
+          'Logged in with WebAuthn. Tokens issued.';
+        log('WebAuthn auth finish', res);
+      };
+
+      document
+        .getElementById('registerBtn')
+        .addEventListener('click', () =>
+          registerUser().catch((err) => {
+            log('Register error', err);
+            alert(`Register failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('authorizeBtn')
+        .addEventListener('click', () =>
+          startAuthorize().catch((err) => {
+            log('Authorize error', err);
+            alert(`Authorize failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('tokenBtn')
+        .addEventListener('click', () =>
+          exchangeToken().catch((err) => {
+            log('Token error', err);
+            alert(`Token exchange failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('refreshBtn')
+        .addEventListener('click', () =>
+          refreshToken().catch((err) => {
+            log('Refresh error', err);
+            alert(`Refresh failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('introspectBtn')
+        .addEventListener('click', () =>
+          introspectToken().catch((err) => {
+            log('Introspect error', err);
+            alert(`Introspection failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('logoutBtn')
+        .addEventListener('click', () =>
+          logout().catch((err) => {
+            log('Logout error', err);
+            alert(`Logout failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('mfaSetupBtn')
+        .addEventListener('click', () =>
+          setupMfa().catch((err) => {
+            log('MFA setup error', err);
+            alert(`MFA setup failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('webauthnRegisterStartBtn')
+        .addEventListener('click', () =>
+          webauthnRegisterStart().catch((err) => {
+            log('WebAuthn register start error', err);
+            alert(`WebAuthn register start failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('webauthnRegisterFinishBtn')
+        .addEventListener('click', () =>
+          webauthnRegisterFinish().catch((err) => {
+            log('WebAuthn register finish error', err);
+            alert(`WebAuthn register finish failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('webauthnAuthStartBtn')
+        .addEventListener('click', () =>
+          webauthnAuthStart().catch((err) => {
+            log('WebAuthn auth start error', err);
+            alert(`WebAuthn auth start failed: ${err.status || ''}`);
+          })
+        );
+      document
+        .getElementById('webauthnAuthFinishBtn')
+        .addEventListener('click', () =>
+          webauthnAuthFinish().catch((err) => {
+            log('WebAuthn auth finish error', err);
+            alert(`WebAuthn auth finish failed: ${err.status || ''}`);
+          })
+        );
+    </script>
+  </body>
+</html>
+
+
+
+

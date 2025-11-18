@@ -1,0 +1,299 @@
+{
+  "info": {
+    "_postman_id": "d3d1d5f9-bfa0-4c1a-94ac-2a15e7f14e1b",
+    "name": "Secure Auth Service Demo",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "secure-auth-system"
+  },
+  "item": [
+    {
+      "name": "Register User",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{demo_email}}\",\n  \"password\": \"{{demo_password}}\",\n  \"roles\": [\"user\"]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/register",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "register"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Authorize (Password + PKCE)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "// Generate PKCE code verifier and challenge if not already set",
+              "if (!pm.collectionVariables.has('pkce_code_verifier')) {",
+              "  const randomBytes = pm.crypto.getRandomBytes(32);",
+              "  const base64 = randomBytes.toString('base64')",
+              "    .replace(/\\+/g, '-')",
+              "    .replace(/\\//g, '_')",
+              "    .replace(/=+$/, '');",
+              "  pm.collectionVariables.set('pkce_code_verifier', base64);",
+              "}",
+              "const verifier = pm.collectionVariables.get('pkce_code_verifier');",
+              "const hash = pm.crypto.createHash('sha256', verifier);",
+              "const challenge = hash",
+              "  .replace(/\\+/g, '-')",
+              "  .replace(/\\//g, '_')",
+              "  .replace(/=+$/, '');",
+              "pm.collectionVariables.set('pkce_code_challenge', challenge);",
+              "// Optional: include MFA token if available",
+              "if (!pm.collectionVariables.has('mfa_token')) {",
+              "  pm.collectionVariables.set('mfa_token', '');",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{demo_email}}\",\n  \"password\": \"{{demo_password}}\",\n  \"client_id\": \"{{client_id}}\",\n  \"redirect_uri\": \"{{redirect_uri}}\",\n  \"code_challenge\": \"{{pkce_code_challenge}}\",\n  \"code_challenge_method\": \"S256\",\n  \"state\": \"demo-state\",\n  \"scope\": \"openid profile email\",\n  \"nonce\": \"demo-nonce\",\n  \"mfa_token\": \"{{mfa_token}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/authorize",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "authorize"
+          ]
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const jsonData = pm.response.json();",
+              "pm.collectionVariables.set('authorization_code', jsonData.code);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Token Exchange (Authorization Code)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"grant_type\": \"authorization_code\",\n  \"code\": \"{{authorization_code}}\",\n  \"code_verifier\": \"{{pkce_code_verifier}}\",\n  \"redirect_uri\": \"{{redirect_uri}}\",\n  \"client_id\": \"{{client_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/token",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "token"
+          ]
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const jsonData = pm.response.json();",
+              "pm.collectionVariables.set('access_token', jsonData.access_token);",
+              "pm.collectionVariables.set('refresh_token', jsonData.refresh_token);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    },
+    {
+      "name": "MFA Setup (Requires Access Token Cookie)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/mfa/setup",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "mfa",
+            "setup"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Refresh Token",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"grant_type\": \"refresh_token\",\n  \"refresh_token\": \"{{refresh_token}}\",\n  \"client_id\": \"{{client_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/token",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "token"
+          ]
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const jsonData = pm.response.json();",
+              "pm.collectionVariables.set('access_token', jsonData.access_token);",
+              "pm.collectionVariables.set('refresh_token', jsonData.refresh_token);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Introspect Access Token",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"token\": \"{{access_token}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/introspect",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "introspect"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Revoke Session",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"token\": \"{{refresh_token}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/oauth/revoke",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "oauth",
+            "revoke"
+          ]
+        }
+      },
+      "response": []
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:4000",
+      "type": "string"
+    },
+    {
+      "key": "demo_email",
+      "value": "alice@example.com",
+      "type": "string"
+    },
+    {
+      "key": "demo_password",
+      "value": "P@ssw0rd!123",
+      "type": "string"
+    },
+    {
+      "key": "client_id",
+      "value": "demo-client",
+      "type": "string"
+    },
+    {
+      "key": "redirect_uri",
+      "value": "https://localhost/callback",
+      "type": "string"
+    }
+  ]
+}
+
+
+
+
